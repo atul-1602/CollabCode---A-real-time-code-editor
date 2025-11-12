@@ -1,6 +1,6 @@
-# VS Code - Real-time Code Editor
+# CollabCode
 
-A beautiful, collaborative real-time code editor with a VS Code-inspired theme featuring custom green (#4A5D23) and brown (#565150) color scheme.
+CollabCode is a production-ready, collaborative real-time code editor with a VS Code-inspired theme featuring a custom green (#4A5D23) and brown (#565150) palette.
 
 ## ✨ Features
 
@@ -40,7 +40,7 @@ A beautiful, collaborative real-time code editor with a VS Code-inspired theme f
 1. **Clone the repository**
    ```bash
    git clone <repository-url>
-   cd real-time-code-editor
+   cd collabcode
    ```
 
 2. **Install dependencies**
@@ -193,4 +193,4 @@ This project is licensed under the ISC License.
 
 ---
 
-**Enjoy coding collaboratively with this beautiful VS Code-themed real-time editor!** 🎉 
+**Enjoy coding collaboratively with CollabCode!** 🎉 

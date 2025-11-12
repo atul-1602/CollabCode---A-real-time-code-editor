@@ -2,149 +2,200 @@ import express from "express";
 import http from "http";
 import { Server } from "socket.io";
 
-const PORT = process.env.PORT || 5000;
+const {
+  PORT = 5000,
+  COLLABCODE_ALLOWED_ORIGINS = "*",
+  COLLABCODE_DEFAULT_CODE = "// Write your code here",
+  COLLABCODE_DEFAULT_LANGUAGE = "javascript",
+  COLLABCODE_DEFAULT_OUTPUT = "Console ready. Click 'Run Code' to execute your JavaScript.",
+} = process.env;
+
+const allowedOrigins = COLLABCODE_ALLOWED_ORIGINS.split(",").map((origin) =>
+  origin.trim()
+);
+
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
-    origin: "*",
+    origin: allowedOrigins,
+    credentials: true,
   },
 });
 
+app.get("/health", (_req, res) => {
+  res.json({
+    status: "ok",
+    uptime: process.uptime(),
+    rooms: rooms.size,
+  });
+});
+
 // rooms structure:
-// Map<roomId, { users: Set<string>, code: string, language: string }>
+// Map<roomId, { users: Set<string>, code: string, language: string, output: string }>
 const rooms = new Map();
 
+const sanitizeString = (value) =>
+  typeof value === "string" ? value.trim().slice(0, 64) : "";
 
+const getRoomState = (roomId) => {
+  if (!rooms.has(roomId)) {
+    rooms.set(roomId, {
+      users: new Set(),
+      code: COLLABCODE_DEFAULT_CODE,
+      language: COLLABCODE_DEFAULT_LANGUAGE,
+      output: COLLABCODE_DEFAULT_OUTPUT,
+    });
+  }
+
+  return rooms.get(roomId);
+};
+
+const emitUserList = (roomId) => {
+  const room = rooms.get(roomId);
+  if (!room) return;
+  const users = Array.from(room.users);
+  io.to(roomId).emit("user-list", users);
+  return users;
+};
+
+const cleanupRoomIfEmpty = (roomId) => {
+  const room = rooms.get(roomId);
+  if (room && room.users.size === 0) {
+    rooms.delete(roomId);
+    console.log(`🧹 Cleared empty room ${roomId}`);
+  }
+};
 
 io.on("connection", (socket) => {
   let currentRoom = null;
   let currentUser = null;
 
-  // Join Room
-  socket.on("join", ({ roomId, userName }) => {
-    // if already in another room, leave
-    if (currentRoom) {
-      socket.leave(currentRoom);
-      rooms.get(currentRoom)?.users.delete(currentUser);
-      io.to(currentRoom).emit(
-        "User Joined",
-        Array.from(rooms.get(currentRoom)?.users || [])
-      );
+  socket.on("join", (payload = {}) => {
+    try {
+      const roomId = sanitizeString(payload.roomId);
+      const userName = sanitizeString(payload.userName);
+
+      if (!roomId || !userName) {
+        socket.emit("error-message", "Room ID and user name are required.");
+        return;
+      }
+
+      if (currentRoom) {
+        socket.leave(currentRoom);
+        rooms.get(currentRoom)?.users.delete(currentUser);
+        emitUserList(currentRoom);
+        cleanupRoomIfEmpty(currentRoom);
+      }
+
+      currentRoom = roomId;
+      currentUser = userName;
+      socket.join(roomId);
+
+      const roomState = getRoomState(roomId);
+      roomState.users.add(userName);
+
+      console.log(`✅ ${userName} joined room ${roomId}`);
+
+      socket.to(roomId).emit("User Joined", Array.from(roomState.users));
+
+      socket.emit("code-update", roomState.code);
+      socket.emit("language-change", roomState.language);
+      socket.emit("console-update", roomState.output);
+      socket.emit("user-list", Array.from(roomState.users));
+    } catch (error) {
+      console.error("join handler error:", error);
+      socket.emit("error-message", "Unable to join the room. Please retry.");
     }
+  });
 
-    currentRoom = roomId;
-    currentUser = userName;
-    socket.join(roomId);
+  socket.on("code-update", ({ roomId, code } = {}) => {
+    const safeRoomId = sanitizeString(roomId);
+    if (!safeRoomId || typeof code !== "string") return;
 
-    // initialize room if doesn't exist
-    if (!rooms.has(roomId)) {
-      rooms.set(roomId, {
-        users: new Set(),
-        code: "// Write your code here",
-        language: "javascript",
-        output: "Console ready. Click 'Run Code' to execute your JavaScript.",
+    const roomState = getRoomState(safeRoomId);
+    roomState.code = code;
+    socket.to(safeRoomId).emit("code-update", code);
+  });
+
+  socket.on("typing", ({ roomId, userName } = {}) => {
+    const safeRoomId = sanitizeString(roomId);
+    const safeUserName = sanitizeString(userName);
+    if (!safeRoomId || !safeUserName) return;
+    socket.to(safeRoomId).emit("typing", safeUserName);
+  });
+
+  socket.on("language-change", ({ roomId, language } = {}) => {
+    const safeRoomId = sanitizeString(roomId);
+    const safeLanguage = sanitizeString(language);
+    if (!safeRoomId || !safeLanguage) return;
+
+    const roomState = getRoomState(safeRoomId);
+    roomState.language = safeLanguage;
+    socket.to(safeRoomId).emit("language-change", safeLanguage);
+  });
+
+  socket.on("console-update", ({ roomId, output } = {}) => {
+    const safeRoomId = sanitizeString(roomId);
+    if (!safeRoomId || typeof output !== "string") return;
+
+    const roomState = getRoomState(safeRoomId);
+    roomState.output = output;
+    socket.to(safeRoomId).emit("console-update", output);
+  });
+
+  socket.on("request-user-list", ({ roomId } = {}) => {
+    const safeRoomId = sanitizeString(roomId);
+    if (!safeRoomId) return;
+
+    const users = emitUserList(safeRoomId);
+    if (users) {
+      console.log(`📤 User list requested for ${safeRoomId}:`, users);
+    }
+  });
+
+  socket.on("leave-room", ({ roomId } = {}) => {
+    const safeRoomId = sanitizeString(roomId || currentRoom);
+    if (!safeRoomId || !currentUser) return;
+
+    const roomState = rooms.get(safeRoomId);
+    if (roomState) {
+      roomState.users.delete(currentUser);
+      io.to(safeRoomId).emit("User Left", {
+        users: Array.from(roomState.users),
+        leftUser: currentUser,
       });
+      cleanupRoomIfEmpty(safeRoomId);
     }
 
-    // add user to room
-    rooms.get(roomId).users.add(userName);
-
-    // send updated user list to room (excluding the joining user)
-    const userList = Array.from(rooms.get(roomId).users);
-    console.log(`Notifying room ${roomId} about new user. Users:`, userList);
-    socket.to(roomId).emit(
-      "User Joined",
-      userList
-    );
-
-    // send existing code + language + console to new user
-    socket.emit("code-update", rooms.get(roomId).code);
-    socket.emit("language-change", rooms.get(roomId).language);
-    socket.emit("console-update", rooms.get(roomId).output || "Console ready. Click 'Run Code' to execute your JavaScript.");
-    
-    // send current user list to the joining user
-    console.log(`User ${userName} joined room ${roomId}. Current users:`, userList);
-    socket.emit("user-list", userList);
+    socket.leave(safeRoomId);
+    console.log(`👋 ${currentUser} left room ${safeRoomId}`);
+    currentRoom = null;
+    currentUser = null;
   });
 
-  // Code Update
-  socket.on("code-update", ({ roomId, code }) => {
-    if (rooms.has(roomId)) {
-      rooms.get(roomId).code = code; // store code
-    }
-    socket.to(roomId).emit("code-update", code);
-  });
-
-  // Leave Room
-  socket.on("leave-room", ({ roomId }) => {
+  socket.on("disconnect", (reason) => {
     if (currentRoom && currentUser) {
-      const leftUser = currentUser;
-      rooms.get(currentRoom)?.users.delete(currentUser);
+      const roomState = rooms.get(currentRoom);
+      roomState?.users.delete(currentUser);
 
-      io.to(currentRoom).emit(
-        "User Left",
-        {
-          users: Array.from(rooms.get(currentRoom)?.users || []),
-          leftUser: leftUser
-        }
-      );
+      io.to(currentRoom).emit("User Left", {
+        users: Array.from(roomState?.users || []),
+        leftUser: currentUser,
+      });
 
-      socket.leave(currentRoom);
-      currentRoom = null;
-      currentUser = null;
+      cleanupRoomIfEmpty(currentRoom);
+      console.log(`⚠️ ${currentUser} disconnected from ${currentRoom} (${reason})`);
     }
   });
 
-  // Typing
-  socket.on("typing", ({ roomId, userName }) => {
-    socket.to(roomId).emit("typing", userName);
-  });
-
-  // Language Change
-  socket.on("language-change", ({ roomId, language }) => {
-    if (rooms.has(roomId)) {
-      rooms.get(roomId).language = language; // store language
-    }
-    socket.to(roomId).emit("language-change", language);
-  });
-
-
-
-  // Console Output Update
-  socket.on("console-update", ({ roomId, output }) => {
-    if (rooms.has(roomId)) {
-      rooms.get(roomId).output = output; // store console output
-    }
-    socket.to(roomId).emit("console-update", output);
-  });
-
-  // Request User List
-  socket.on("request-user-list", ({ roomId }) => {
-    if (rooms.has(roomId)) {
-      const userList = Array.from(rooms.get(roomId).users);
-      console.log(`Sending user list to ${currentUser} for room ${roomId}:`, userList);
-      socket.emit("user-list", userList);
-    }
-  });
-
-  // Disconnect
-  socket.on("disconnect", () => {
-    if (currentRoom && currentUser) {
-      const leftUser = currentUser;
-      rooms.get(currentRoom)?.users.delete(currentUser);
-
-      io.to(currentRoom).emit(
-        "User Left",
-        {
-          users: Array.from(rooms.get(currentRoom)?.users || []),
-          leftUser: leftUser
-        }
-      );
-    }
+  socket.on("error", (error) => {
+    console.error("Socket error:", error);
+    socket.emit("error-message", "A socket error occurred. Please retry.");
   });
 });
 
 server.listen(PORT, () => {
-  console.log(`✅ Server is running on port ${PORT}`);
+  console.log(`✅ CollabCode server listening on port ${PORT}`);
+  console.log(`✅ Allowed origins: ${allowedOrigins.join(", ")}`);
 });

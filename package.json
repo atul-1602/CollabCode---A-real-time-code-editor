@@ -1,5 +1,5 @@
 {
-  "name": "real-time-code-editor",
+  "name": "collabcode",
   "version": "1.0.0",
   "main": "index.js",
   "type": "module",
@@ -11,7 +11,7 @@
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "description": "",
+  "description": "CollabCode – a collaborative real-time code editor with Socket.IO backend and React frontend",
   "dependencies": {
     "express": "^5.1.0",
     "socket.io": "^4.8.1"

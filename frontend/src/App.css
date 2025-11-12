@@ -1,4 +1,4 @@
-/* VS Code Theme - Real-time Code Editor */
+/* VS Code Theme - CollabCode */
 * {
   margin: 0;
   padding: 0;
@@ -263,6 +263,57 @@ body.light-theme {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.connection-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  transition: all 0.2s ease;
+}
+
+.connection-status .status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ffb347;
+  box-shadow: 0 0 6px rgba(255, 179, 71, 0.6);
+}
+
+.connection-status.connected {
+  background: rgba(74, 93, 35, 0.25);
+  color: #dce8c3;
+}
+
+.connection-status.connected .status-dot {
+  background: #4A5D23;
+  box-shadow: 0 0 6px rgba(74, 93, 35, 0.7);
+}
+
+.connection-status.connecting {
+  background: rgba(204, 167, 0, 0.25);
+  color: #ffefba;
+}
+
+.connection-status.connecting .status-dot {
+  background: #cca700;
+  box-shadow: 0 0 6px rgba(204, 167, 0, 0.7);
+}
+
+.connection-status.disconnected {
+  background: rgba(196, 45, 29, 0.25);
+  color: #ffb6b1;
+}
+
+.connection-status.disconnected .status-dot {
+  background: #c42d1d;
+  box-shadow: 0 0 6px rgba(196, 45, 29, 0.7);
 }
 
 .font-size-selector {

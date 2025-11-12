@@ -1,9 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./App.css";
-import io from "socket.io-client";
 import Editor from "@monaco-editor/react";
-
-const socket = io("http://localhost:5000");
+import { socket, connectSocket } from "./lib/socket";
 
 // Custom VS Code themes
 const darkTheme = {
@@ -110,9 +108,74 @@ export default function App() {
   const [fontSize, setFontSize] = useState(14);
   const [isLoading, setIsLoading] = useState(false);
   const [toasts, setToasts] = useState([]);
+  const [connectionStatus, setConnectionStatus] = useState("disconnected");
+  const prevUsersRef = useRef([]);
+
+  useEffect(() => {
+    const activeSocket = connectSocket();
+    setConnectionStatus(activeSocket.connected ? "connected" : "connecting");
+
+    const handleConnect = () => {
+      setConnectionStatus("connected");
+      addToast("Connected to CollabCode server", "success");
+      if (joined) {
+        activeSocket.emit("request-user-list", { roomId });
+      }
+    };
+
+    const handleDisconnect = (reason) => {
+      setConnectionStatus("disconnected");
+      addToast(`Disconnected: ${reason}`, "warning");
+    };
+
+    const handleReconnectAttempt = (attempt) => {
+      setConnectionStatus("connecting");
+      if (attempt === 1) {
+        addToast("Reconnecting to CollabCode...", "info");
+      }
+    };
+
+    const handleReconnect = () => {
+      setConnectionStatus("connected");
+      addToast("Reconnected to CollabCode", "success");
+      if (joined) {
+        activeSocket.emit("join", { roomId, userName });
+      }
+    };
+
+    const handleConnectError = (error) => {
+      setConnectionStatus("disconnected");
+      addToast(`Connection error: ${error.message}`, "error");
+    };
+
+    const handleErrorMessage = (message) => {
+      if (message) {
+        addToast(message, "error");
+      }
+    };
+
+    activeSocket.on("connect", handleConnect);
+    activeSocket.on("disconnect", handleDisconnect);
+    activeSocket.io.on("reconnect_attempt", handleReconnectAttempt);
+    activeSocket.io.on("reconnect", handleReconnect);
+    activeSocket.io.on("error", handleConnectError);
+    activeSocket.on("connect_error", handleConnectError);
+    activeSocket.on("error-message", handleErrorMessage);
+
+    return () => {
+      activeSocket.off("connect", handleConnect);
+      activeSocket.off("disconnect", handleDisconnect);
+      activeSocket.io.off("reconnect_attempt", handleReconnectAttempt);
+      activeSocket.io.off("reconnect", handleReconnect);
+      activeSocket.io.off("error", handleConnectError);
+      activeSocket.off("connect_error", handleConnectError);
+      activeSocket.off("error-message", handleErrorMessage);
+    };
+  }, [joined, roomId, userName]);
 
   useEffect(() => {
     // Restore session if available
+    const activeSocket = connectSocket();
     const savedRoomId = localStorage.getItem("roomId");
     const savedUserName = localStorage.getItem("userName");
     const savedCode = localStorage.getItem("code");
@@ -120,76 +183,88 @@ export default function App() {
     if (savedRoomId && savedUserName) {
       setRoomId(savedRoomId);
       setUserName(savedUserName);
-      socket.emit("join", { roomId: savedRoomId, userName: savedUserName });
+      activeSocket.emit("join", { roomId: savedRoomId, userName: savedUserName });
       setJoined(true);
 
-      // Restore code if present
       if (savedCode) {
         setCode(savedCode);
       }
-      
-      // Set default console output
+
       setOutput("Console ready. Click 'Run Code' to execute your JavaScript.");
-      
-      // Request user list after a short delay to ensure synchronization
-      setTimeout(() => {
-        socket.emit("request-user-list", { roomId: savedRoomId });
+
+      const listRequestTimeout = setTimeout(() => {
+        activeSocket.emit("request-user-list", { roomId: savedRoomId });
       }, 500);
+
+      return () => clearTimeout(listRequestTimeout);
     }
   }, []);
 
   useEffect(() => {
-    socket.on("User Joined", (users) => {
-      console.log("User Joined event:", users);
-      setUsers(users);
-      // Show toast when other users join
-      if (users.length > 0) {
-        const newUser = users[users.length - 1];
-        addToast(`${newUser} joined the room`, 'success');
-      }
-    });
+    const activeSocket = connectSocket();
 
-    socket.on("User Left", (data) => {
+    const handleUserJoined = (incomingUsers) => {
+      console.log("User Joined event:", incomingUsers);
+      setUsers(incomingUsers);
+      if (incomingUsers.length > prevUsersRef.current.length) {
+        const newUser = incomingUsers[incomingUsers.length - 1];
+        if (newUser) {
+          addToast(`${newUser} joined the room`, "success");
+        }
+      }
+      prevUsersRef.current = incomingUsers;
+    };
+
+    const handleUserLeft = (data) => {
       console.log("User Left event:", data);
       setUsers(data.users);
-      // Show toast when users leave
       if (data.leftUser) {
-        addToast(`${data.leftUser} left the room`, 'info');
+        addToast(`${data.leftUser} left the room`, "info");
       }
-    });
+      prevUsersRef.current = data.users;
+    };
 
-    socket.on("code-update", (newCode) => {
+    const handleCodeUpdate = (newCode) => {
       setCode(newCode);
       localStorage.setItem("code", newCode);
-    });
+    };
 
-    socket.on("typing", (userName) => {
+    const handleTyping = (userName) => {
       setTyping(`${userName} is typing...`);
       setTimeout(() => setTyping(""), 2000);
-    });
+    };
 
-    socket.on("language-change", (newLanguage) => {
+    const handleLanguageChange = (newLanguage) => {
       setLanguage(newLanguage);
-      addToast(`Language changed to ${newLanguage.toUpperCase()}`, 'info');
-    });
+      addToast(`Language changed to ${newLanguage.toUpperCase()}`, "info");
+    };
 
-    socket.on("console-update", (newOutput) => {
+    const handleConsoleUpdate = (newOutput) => {
       setOutput(newOutput);
-    });
+    };
 
-    socket.on("user-list", (users) => {
-      console.log("Received user list:", users);
-      setUsers(users);
-    });
+    const handleUserList = (incomingUsers) => {
+      console.log("Received user list:", incomingUsers);
+      setUsers(incomingUsers);
+      prevUsersRef.current = incomingUsers;
+    };
+
+    activeSocket.on("User Joined", handleUserJoined);
+    activeSocket.on("User Left", handleUserLeft);
+    activeSocket.on("code-update", handleCodeUpdate);
+    activeSocket.on("typing", handleTyping);
+    activeSocket.on("language-change", handleLanguageChange);
+    activeSocket.on("console-update", handleConsoleUpdate);
+    activeSocket.on("user-list", handleUserList);
 
     return () => {
-      socket.off("User Joined");
-      socket.off("User Left");
-      socket.off("code-update");
-      socket.off("typing");
-      socket.off("language-change");
-      socket.off("console-update");
-      socket.off("user-list");
+      activeSocket.off("User Joined", handleUserJoined);
+      activeSocket.off("User Left", handleUserLeft);
+      activeSocket.off("code-update", handleCodeUpdate);
+      activeSocket.off("typing", handleTyping);
+      activeSocket.off("language-change", handleLanguageChange);
+      activeSocket.off("console-update", handleConsoleUpdate);
+      activeSocket.off("user-list", handleUserList);
     };
   }, []);
 
@@ -204,9 +279,10 @@ export default function App() {
   const handleJoin = () => {
     if (roomId && userName) {
       setIsLoading(true);
-      
+
       // Show loader for 2 seconds
       setTimeout(() => {
+        connectSocket();
         socket.emit("join", { roomId, userName });
         localStorage.setItem("roomId", roomId);
         localStorage.setItem("userName", userName);
@@ -223,6 +299,7 @@ export default function App() {
   };
 
   const copyRoomId = () => {
+    if (!roomId) return;
     navigator.clipboard.writeText(roomId);
     setCopySuccess(true);
     setTimeout(() => setCopySuccess(false), 2000);
@@ -230,6 +307,7 @@ export default function App() {
 
   const handleLeave = () => {
     socket.emit("leave-room", { roomId });
+    prevUsersRef.current = [];
     localStorage.removeItem("roomId");
     localStorage.removeItem("userName");
     localStorage.removeItem("code");
@@ -246,14 +324,18 @@ export default function App() {
   const handleLanguageChange = (e) => {
     const newLanguage = e.target.value;
     setLanguage(newLanguage);
-    socket.emit("language-change", { roomId, language: newLanguage });
+    if (roomId) {
+      socket.emit("language-change", { roomId, language: newLanguage });
+    }
   };
 
   const runCode = () => {
     if (language !== "javascript") {
       const errorMessage = "⚠️ Code execution supported only for JavaScript in browser.";
       setOutput(errorMessage);
-      socket.emit("console-update", { roomId, output: errorMessage });
+      if (roomId) {
+        socket.emit("console-update", { roomId, output: errorMessage });
+      }
       return;
     }
 
@@ -270,17 +352,23 @@ export default function App() {
 
       const result = logs.join("\n") || "✅ No output";
       setOutput(result);
-      socket.emit("console-update", { roomId, output: result });
+      if (roomId) {
+        socket.emit("console-update", { roomId, output: result });
+      }
     } catch (err) {
       const errorMessage = "❌ Error: " + err.message;
       setOutput(errorMessage);
-      socket.emit("console-update", { roomId, output: errorMessage });
+      if (roomId) {
+        socket.emit("console-update", { roomId, output: errorMessage });
+      }
     }
   };
 
   const clearConsole = () => {
     setOutput("");
-    socket.emit("console-update", { roomId, output: "" });
+    if (roomId) {
+      socket.emit("console-update", { roomId, output: "" });
+    }
   };
 
 
@@ -337,7 +425,7 @@ export default function App() {
           <div className="join-form">
             <h1>
               <i className="fas fa-code"></i>
-              Real-time Code Editor
+              CollabCode
             </h1>
             <div className="form-group">
               <label className="form-label">Room ID</label>
@@ -397,7 +485,7 @@ export default function App() {
         <div className="navbar-left">
           <div className="navbar-brand">
             <i className="fas fa-code"></i>
-            Real-time Code Editor
+            CollabCode
           </div>
         </div>
         <div className="navbar-center">
@@ -407,6 +495,14 @@ export default function App() {
           </div>
         </div>
         <div className="navbar-right">
+          <div className={`connection-status ${connectionStatus}`}>
+            <span className="status-dot" />
+            {connectionStatus === "connected"
+              ? "Live"
+              : connectionStatus === "connecting"
+              ? "Connecting"
+              : "Offline"}
+          </div>
           <div className="font-size-selector">
             <select 
               value={fontSize} 
@@ -517,10 +613,13 @@ export default function App() {
             language={language}
             value={code}
             onChange={(newCode) => {
+              if (typeof newCode !== "string") return;
               setCode(newCode);
               localStorage.setItem("code", newCode);
-              socket.emit("code-update", { roomId, code: newCode });
-              socket.emit("typing", { roomId, userName });
+              if (roomId) {
+                socket.emit("code-update", { roomId, code: newCode });
+                socket.emit("typing", { roomId, userName });
+              }
             }}
             onMount={handleEditorDidMount}
             options={{
